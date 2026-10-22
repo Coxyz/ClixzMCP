@@ -142,6 +142,10 @@ if _OAUTH:
         issuer_url=_OAUTH["issuer"],
         resource_server_url=_OAUTH["resource"],
         required_scopes=_OAUTH["required_scopes"] or None,
+        # JWTVerifier vérifie déjà `aud` (= OAUTH_AUDIENCE) : le contrôle du SDK
+        # ferait doublon. Explicite, il fait taire le DeprecationWarning et ne
+        # change pas de comportement si le défaut du SDK bascule.
+        validate_token_resource=False,
     )
     _VERIFIER = JWTVerifier(
         issuer=_OAUTH["issuer"],
