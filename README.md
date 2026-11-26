@@ -46,7 +46,8 @@ Les outils sont groupés par préfixe — MCP n'a pas de notion de dossier.
 | `categorie_list` / `categorie_read` | catégories, compte propriétaire, services |
 | `categorie_create` | **plan à taper** par l'opérateur (`clixz category add`) |
 | `repo_list` / `repo_create` / `repo_delete` | dépôts git ; création et suppression = plans à taper |
-| `boxyz_config` / `boxyz_rules` | `/etc/clixz/config.yaml` ; `lint.yaml` et `ignore.yaml` |
+| `boxyz_config` / `boxyz_rules` | `/etc/clixz/config.yaml` ; `lint.yaml` et `ignore.yaml` (dont `ignore_text`, le fichier tel qu'il est écrit) |
+| `boxyz_ignore_update` | **plan** qui remplace `ignore.yaml` — jamais pour accepter une règle de niveau `error` |
 | `document_list` / `document_read` / `document_create` / `document_update` / `document_delete` | `/srv/docs` ; `conventions` et `hardening` en lecture seule |
 
 ### Ressources
@@ -64,10 +65,14 @@ projet sous l'ancien nom est à rattacher.
 ## Le modèle des changements
 
 1. L'IA demande un plan (`service_create`, `service_update`, `service_fix`,
-   `service_delete`). clixz le **calcule** — commandes, diff, lint — sans rien
-   écrire, et le **refuse** si le compose porte une erreur de lint que
-   `ignore.yaml` n'accepte pas (`privileged`, `docker.sock`, `/` monté,
-   `network_mode: host`…). L'IA ne peut modifier ni `lint.yaml` ni `ignore.yaml`.
+   `service_delete`, `boxyz_ignore_update`). clixz le **calcule** — commandes,
+   diff, lint — sans rien écrire, et le **refuse** si le compose porte une
+   erreur de lint que `ignore.yaml` n'accepte pas (`privileged`, `docker.sock`,
+   `/` monté, `network_mode: host`…). L'IA ne peut pas modifier `lint.yaml`, et
+   ne modifie `ignore.yaml` que par un plan qui **ne peut pas accepter une
+   règle de niveau `error`** absente du fichier actuel : ces acceptations-là
+   restent à l'opérateur (`sudo clixz rules --edit-ignore`). Accepter un
+   constat `warn` ou `info` ne change rien à ce qu'un plan peut faire.
 2. Root **enregistre** le plan sous un id aléatoire (`/var/lib/clixz/plans/`,
    0700) : seul root écrit là, donc un id prouve que clixz a calculé le plan.
 3. L'IA montre le plan à l'utilisateur et n'appelle `plan_apply` qu'après son

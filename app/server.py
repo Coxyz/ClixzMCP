@@ -4,8 +4,9 @@ Donne aux assistants IA, via le Model Context Protocol :
 - l'inventaire des services et leur configuration NON sensible ;
 - l'audit des permissions et des compose, l'exposition réelle par le proxy ;
 - les règles de compose en vigueur et les écarts acceptés ;
-- des PLANS de création, modification, correction et archivage de service,
-  que l'IA applique (`plan_apply`) après l'accord de l'utilisateur ;
+- des PLANS de création, modification, correction et archivage de service, et
+  de remplacement d'ignore.yaml (sans jamais accepter une règle de niveau
+  error), que l'IA applique (`plan_apply`) après l'accord de l'utilisateur ;
 - la todo de l'opérateur, en lecture et en écriture ;
 - les dépôts git de /opt/repos et la documentation de /srv/docs.
 
@@ -96,8 +97,11 @@ INSTRUCTIONS = (
     "l'opérateur renseigne l'environnement puis déploie ; une modification prend "
     "effet quand il redéploie. Dis-le-lui après chaque plan_apply.\n"
     "  Le compose fait autorité. Le durcissement attendu : cap_drop ALL, "
-    "no-new-privileges, user non root, restart, rotation des logs, image "
-    "épinglée (jamais :latest), ports en 127.0.0.1: sauf besoin LAN explicite, "
+    "no-new-privileges, user non root, restart, rotation des logs, image sur "
+    "son canal stable (:stable ou une version majeure quand l'image en publie "
+    "un, sinon :latest — même si ce :latest est en retard : c'est le choix des "
+    "développeurs, ne propose pas de l'épingler), ports en 127.0.0.1: sauf "
+    "besoin LAN explicite, "
     "chemins hôte absolus (/srv/docker/<catégorie>/<service>/config ou data). "
     "Ces attentes sont des RÈGLES à identifiant dont le niveau est fixé par "
     "l'opérateur : boxyz_rules donne les règles en vigueur et les écarts qu'il "
@@ -115,7 +119,13 @@ INSTRUCTIONS = (
     "qui te contraignent. Si une règle te paraît fausse, dis-le à l'utilisateur.\n"
     "\n"
     "• boxyz_* — configuration propre à cet hôte : boxyz_config "
-    "(/etc/clixz/config.yaml), boxyz_rules (lint.yaml et ignore.yaml).\n"
+    "(/etc/clixz/config.yaml), boxyz_rules (lint.yaml et ignore.yaml). "
+    "boxyz_ignore_update renvoie un PLAN qui remplace ignore.yaml (le fichier "
+    "COMPLET, en partant de `ignore_text` de boxyz_rules), à appliquer comme les "
+    "autres avec plan_apply après l'accord de l'utilisateur. Il ne peut PAS "
+    "accepter une règle de niveau error (privileged, docker.sock, network_mode "
+    "host…) : c'est la décision de l'opérateur, à la main. lint.yaml n'est pas "
+    "modifiable d'ici.\n"
     "\n"
     "La ressource clixz://overview est une synthèse à jour — services, "
     "exposition, audit, todo, plans en attente — à joindre à un projet."
@@ -442,12 +452,37 @@ def boxyz_rules() -> dict:
       règles, raison.
     - `ignorable_only` : les constats de permissions, ignorables mais dont la
       gravité n'est pas réglable.
+    - `ignore_text` : ignore.yaml tel qu'il est écrit, commentaires compris —
+      le point de départ de `boxyz_ignore_update`.
 
-    À consulter avant de proposer un compose. Tu ne peux pas modifier ces
-    fichiers ; si un écart mérite d'être accepté, propose à l'utilisateur
-    l'entrée à ajouter à ignore.yaml (`sudo clixz rules --edit-ignore`).
+    À consulter avant de proposer un compose. lint.yaml n'est pas modifiable
+    d'ici ; ignore.yaml l'est par un plan (`boxyz_ignore_update`), sauf pour
+    accepter une règle de niveau error.
     """
     return _cli("rules")
+
+
+@mcp.tool(annotations=PLAN)
+def boxyz_ignore_update(ignore: str) -> dict:
+    """PRÉPARE le remplacement de /etc/clixz/ignore.yaml : renvoie un PLAN, n'écrit rien.
+
+    `ignore` : le fichier COMPLET, tel qu'il doit être. Pars de `ignore_text`
+    donné par `boxyz_rules` et garde ses commentaires. Chaque entrée a un
+    `service` ("categorie/service", globs permis), des `rules` (identifiants de
+    `boxyz_rules`) et une `reason`, obligatoire.
+
+    Refusé (`blocked`) si le fichier est invalide (YAML, entrée sans raison,
+    règle inconnue) ou s'il ACCEPTE UNE RÈGLE DE NIVEAU error qui ne l'était pas
+    déjà pour ce service : c'est à l'opérateur de le faire, à la main (`sudo
+    clixz rules --edit-ignore`). Garder, reformuler ou retirer une acceptation
+    existante reste possible. Une entrée qui ne correspond à aucun service est
+    signalée dans `warnings`.
+
+    L'ancien fichier est archivé à l'apply. Applique avec `plan_apply` après
+    l'accord EXPLICITE de l'utilisateur ; l'effet est immédiat sur `clixz check`,
+    sans redéploiement.
+    """
+    return _service_plan("ignore", ignore=ignore)
 
 
 # ─── outils : plans de service ──────────────────────────────────────────────
@@ -466,11 +501,18 @@ def _service_plan(action: str, **params) -> dict:
     if not answer.get("ok"):
         return {"error": answer.get("error") or "échec sans message"}
     plan = _plan_view(answer.get("plan") or {})
-    if plan["blocked"]:
+    if plan["blocked"] and action == "ignore":
+        plan["note"] = (
+            "Plan REFUSÉ, rien n'est enregistré : voir `blocked`. Corrige le fichier et "
+            "redemande. Accepter une règle de niveau error ne se fait qu'à la main, par "
+            "l'opérateur (`sudo clixz rules --edit-ignore`) : dis-le-lui, avec l'entrée."
+        )
+    elif plan["blocked"]:
         plan["note"] = (
             "Plan REFUSÉ, rien n'est enregistré : voir `blocked`. Corrige le compose ou le "
-            "service.yaml et redemande — ou, si l'écart est voulu, propose à l'utilisateur "
-            "de l'accepter dans ignore.yaml, avec sa raison."
+            "service.yaml et redemande — ou, si l'écart est voulu, propose de l'accepter "
+            "dans ignore.yaml avec sa raison (boxyz_ignore_update ; à la main par "
+            "l'opérateur pour une règle de niveau error)."
         )
     else:
         plan["note"] = (
@@ -574,6 +616,8 @@ _AFTER_APPLY = {
             "l'opérateur redéploie la stack dans Komodo.",
     "fix": "Permissions corrigées.",
     "rm": "Le service est archivé. Sa stack Komodo reste : à arrêter et supprimer dans Komodo.",
+    "ignore": "ignore.yaml est à jour, l'ancien est archivé : l'effet est immédiat sur "
+              "`clixz check` (service_check), rien à redéployer.",
 }
 
 
