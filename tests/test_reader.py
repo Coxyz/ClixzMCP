@@ -93,5 +93,113 @@ class ComposeSummaryTests(unittest.TestCase):
         self.assertEqual(["PERIPHERY_PASSKEY"], self.summary["environment_keys"])
 
 
+def _tree(root: Path) -> ClixzReader:
+    """Un root_dir temporaire : apps/{web,hidden}, ia/mcp, et secret/x hors config."""
+    for rel in ("apps/web", "apps/hidden", "ia/mcp", "secret/x"):
+        (root / rel).mkdir(parents=True)
+    config = root / "config.yaml"
+    config.write_text(
+        f"root_dir: {root}\n"
+        "categories:\n"
+        "  apps: { user: svc_apps, group: svc_apps }\n"
+        "  ia: { user: svc_ia, group: svc_ia }\n"
+        f"exclude:\n  - {root}/apps/hidden\n",
+        encoding="utf-8",
+    )
+    return ClixzReader(config_path=str(config))
+
+
+class ResolveTests(unittest.TestCase):
+    """Un nom ne désigne qu'un service réel : jamais un chemin construit à partir de lui."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.reader = _tree(Path(self._tmp.name))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_full_and_short_names_resolve(self) -> None:
+        self.assertEqual(("apps", "web"), self.reader.resolve("apps/web")[:2])
+        self.assertEqual(("ia", "mcp"), self.reader.resolve("mcp")[:2])
+
+    def test_traversal_is_not_found(self) -> None:
+        for name in ("apps/../ia/mcp", "../apps/web", "apps/web/..", "apps/./web", "apps/web/sub",
+                     "apps/", "/apps/web", "apps//web"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "introuvable"):
+                self.reader.resolve(name)
+
+    def test_unknown_category_is_not_found(self) -> None:
+        with self.assertRaisesRegex(ValueError, "introuvable"):
+            self.reader.resolve("secret/x")
+
+    def test_excluded_service_is_not_found(self) -> None:
+        with self.assertRaisesRegex(ValueError, "introuvable"):
+            self.reader.resolve("apps/hidden")
+
+    def test_symlinked_service_dir_is_not_a_service(self) -> None:
+        (Path(self._tmp.name) / "apps" / "link").symlink_to(Path(self._tmp.name) / "secret" / "x")
+        with self.assertRaisesRegex(ValueError, "introuvable"):
+            self.reader.resolve("apps/link")
+
+    def test_listing_an_unknown_category_is_empty(self) -> None:
+        # service_list(category=...) : la catégorie vient du MCP, elle n'ouvre aucun dossier.
+        for category in ("..", "secret", "apps/..", "/etc"):
+            with self.subTest(category=category):
+                self.assertEqual([], self.reader.list_service_paths(category))
+
+
+class ComposeTextTests(unittest.TestCase):
+    """Le compose tel qu'il est écrit, pour service_compose."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.svc = Path(self._tmp.name)
+        self.reader = ClixzReader.__new__(ClixzReader)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_text_is_returned_as_written(self) -> None:
+        # Commentaires, command, environment avec sa valeur : rien n'est masqué.
+        text = ('# en tête\nservices:\n  app:\n    command: ["--x"]\n'
+                '    environment:\n      TZ: Europe/Paris  # défaut\n')
+        (self.svc / "compose.yaml").write_text(text, encoding="utf-8")
+        self.assertEqual({"present": True, "bytes": len(text.encode()), "text": text},
+                         self.reader.compose_text(self.svc))
+
+    def test_missing_compose(self) -> None:
+        self.assertEqual({"present": False}, self.reader.compose_text(self.svc))
+
+    def test_symlink_is_refused(self) -> None:
+        (self.svc / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.svc / "compose.yaml").symlink_to(self.svc / ".env")
+        out = self.reader.compose_text(self.svc)
+        self.assertEqual({"error"}, set(out))
+        self.assertNotIn("SECRET", out["error"])
+
+    def test_directory_is_refused(self) -> None:
+        (self.svc / "compose.yaml").mkdir()
+        self.assertEqual({"error"}, set(self.reader.compose_text(self.svc)))
+
+    def test_too_big_is_refused_without_content(self) -> None:
+        (self.svc / "compose.yaml").write_text("# x\n" + "a" * 262144, encoding="utf-8")
+        out = self.reader.compose_text(self.svc)
+        self.assertEqual({"error"}, set(out))
+        self.assertNotIn("aaaa", out["error"])
+
+    def test_largest_allowed_size_passes(self) -> None:
+        (self.svc / "compose.yaml").write_text("#" * 262143 + "\n", encoding="utf-8")
+        self.assertEqual(262144, self.reader.compose_text(self.svc)["bytes"])
+
+    def test_control_characters_are_removed(self) -> None:
+        (self.svc / "compose.yaml").write_bytes(b"services:\r\n  a:\x1b[31m\x00\n\timage: x\n")
+        self.assertEqual("services:\n  a:[31m\n\timage: x\n", self.reader.compose_text(self.svc)["text"])
+
+    def test_non_utf8_is_refused(self) -> None:
+        (self.svc / "compose.yaml").write_bytes(b"services: \xff\n")
+        self.assertEqual({"error"}, set(self.reader.compose_text(self.svc)))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,14 +7,19 @@ catégories, les services et leur configuration NON sensible
 
 Garde-fous « secrets » :
 - les ``.env`` ne sont jamais lus (et, en conteneur, le FS l'interdit déjà) ;
-- pour ``compose.yaml``, seuls les NOMS des variables d'environnement sont
-  exposés — jamais leurs valeurs, qui pourraient contenir des secrets.
+- le résumé de ``compose.yaml`` (``compose``) ne donne que les NOMS des
+  variables d'environnement ; le texte brut (``compose_text``, pour
+  service_compose) les donne aussi, par décision de l'opérateur : toute valeur
+  importante est dans le .env (règle de l'hôte).
 """
 
 from __future__ import annotations
 
 import fnmatch
 import json
+import os
+import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +38,10 @@ _SENSITIVE_SOURCES = {"/", "/proc", "/sys", "/dev", "/etc", "/root", "/home", "/
 _SENSITIVE_PREFIXES = ("/proc/", "/sys/", "/etc/", "/root/", "/boot/", "/var/lib/docker/")
 # Options de journalisation dont la valeur n'est jamais un secret.
 _LOG_OPTIONS = {"max-size", "max-file", "compress", "mode", "max-buffer-size"}
+# service_compose : borne de taille, et caractères de contrôle retirés (C0 sauf
+# \t et \n, DEL, C1) avant d'atteindre le modèle — \r compris (un CRLF devient LF).
+_MAX_COMPOSE_BYTES = 256 * 1024
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 class ClixzReader:
@@ -102,7 +111,9 @@ class ClixzReader:
             # comme vide plutôt que de faire échouer tout l'inventaire à cause
             # d'une seule catégorie inaccessible.
             return []
-        return [e for e in entries if e.is_dir() and not self._excluded(e)]
+        # Un dossier de service en lien symbolique est ignoré : clixz ne le traite
+        # pas comme un service, et il pourrait mener hors de la catégorie.
+        return [e for e in entries if e.is_dir() and not e.is_symlink() and not self._excluded(e)]
 
     def categories(self) -> list[dict]:
         """Catégories présentes sur disque ∩ config, avec leurs services."""
@@ -124,6 +135,10 @@ class ClixzReader:
         return out
 
     def list_service_paths(self, category: str | None = None) -> list[tuple[str, str, Path]]:
+        # La catégorie vient du MCP : seule une catégorie configurée ouvre un dossier
+        # (« .. » ou « /etc » listeraient sinon des dossiers hors de root_dir).
+        if category and category not in self.categories_cfg:
+            return []
         cats = [category] if category else [c["name"] for c in self.categories()]
         out: list[tuple[str, str, Path]] = []
         for c in cats:
@@ -132,12 +147,18 @@ class ClixzReader:
         return out
 
     def resolve(self, name: str) -> tuple[str, str, Path]:
-        """Résout ``categorie/service`` ou un nom simple (doit être unique)."""
+        """Résout ``categorie/service`` ou un nom simple (doit être unique).
+
+        On cherche le nom parmi les services découverts, jamais on ne construit
+        un chemin à partir de lui : ``apps/../ia/x`` ou ``/apps/x`` sortiraient
+        sinon de la catégorie, voire de root_dir, et service_compose rend le
+        fichier tel quel.
+        """
         if "/" in name:
             c, s = name.split("/", 1)
-            p = self.root / c / s
-            if p.is_dir() and not self._excluded(p):
-                return c, s, p
+            for found in self.list_service_paths(c) if c else []:
+                if found[1] == s:
+                    return found
             raise ValueError(f"Service introuvable : {name}")
         matches = [t for t in self.list_service_paths() if t[1] == name]
         if not matches:
@@ -182,7 +203,52 @@ class ClixzReader:
             "has_descriptor": True,
         }
 
-    # ─── compose.yaml (non sensible) ─────────────────────────────────────
+    # ─── compose.yaml, tel qu'il est écrit ───────────────────────────────
+    def compose_text(self, path: Path) -> dict:
+        """Le compose.yaml de ``path`` (dossier rendu par ``resolve``), texte exact.
+
+        Rien n'est masqué : par la règle de l'hôte, toute valeur importante est
+        dans le .env, que ce conteneur ne peut pas lire. Les erreurs ne portent
+        jamais de contenu.
+        """
+        f = path / COMPOSE_FILENAME
+        try:
+            st = f.lstat()
+        except FileNotFoundError:
+            return {"present": False}
+        except OSError as exc:
+            return {"error": f"compose.yaml illisible : {exc.strerror}"}
+        # Un lien n'est pas suivi : il pourrait viser un .env, et un plan
+        # remplacerait le lien, pas sa cible.
+        if stat.S_ISLNK(st.st_mode):
+            return {"error": "compose.yaml est un lien symbolique : refusé"}
+        if not stat.S_ISREG(st.st_mode):
+            return {"error": "compose.yaml n'est pas un fichier ordinaire"}
+        # O_NOFOLLOW et fstat sur le descripteur ouvert : un lien posé entre le
+        # lstat et la lecture est refusé, et c'est bien ce fichier-là qu'on mesure.
+        try:
+            fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as exc:
+            return {"error": f"compose.yaml illisible : {exc.strerror}"}
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return {"error": "compose.yaml n'est pas un fichier ordinaire"}
+            if st.st_size > _MAX_COMPOSE_BYTES:
+                return {"error": f"compose.yaml fait {st.st_size} octets, plus que {_MAX_COMPOSE_BYTES}"}
+            try:
+                data = fh.read(_MAX_COMPOSE_BYTES + 1)
+            except OSError as exc:
+                return {"error": f"compose.yaml illisible : {exc.strerror}"}
+        if len(data) > _MAX_COMPOSE_BYTES:
+            return {"error": f"compose.yaml fait plus que {_MAX_COMPOSE_BYTES} octets"}
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"error": "compose.yaml n'est pas en UTF-8"}
+        return {"present": True, "bytes": len(data), "text": _CONTROL.sub("", text)}
+
+    # ─── compose.yaml (résumé non sensible) ──────────────────────────────
     def compose(self, path: Path) -> dict:
         f = path / COMPOSE_FILENAME
         info: dict[str, Any] = {"present": f.is_file()}

@@ -30,7 +30,8 @@ Les outils sont groupés par préfixe — MCP n'a pas de notion de dossier.
 
 | Outil | Rôle |
 |-------|------|
-| `service_list` / `service_read` / `service_search` | inventaire : `service.yaml` + `compose.yaml` (**noms** des variables d'env seulement) |
+| `service_list` / `service_read` / `service_search` | inventaire : les `service.yaml` (plus l'image et les ports dans `service_list`) |
+| `service_compose` | le `compose.yaml` **tel qu'il est écrit** (commentaires, valeurs) : le texte à modifier pour `service_update`. Le `.env` n'est jamais lu |
 | `service_check` | `clixz check` : dérives de permissions, lint des compose, écarts acceptés |
 | `service_exposed` | ce que le reverse proxy publie, **lu au moment de l'appel**, croisé avec les `service.yaml` |
 | `service_create` | **plan** d'un nouveau service : son compose et son service.yaml (ou les gabarits) |
