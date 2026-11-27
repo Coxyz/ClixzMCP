@@ -27,6 +27,13 @@ COMPOSE_FILENAME = "compose.yaml"
 # Détails reconnus dans service.yaml (alignés sur clixz/meta.py).
 _KNOWN_DETAIL_KEYS = {"summary", "features", "ports", "depends_on", "tech", "notes", "links"}
 
+# Montages qui donnent la main sur l'hôte (en plus de tout `*docker.sock`).
+_SENSITIVE_SOURCES = {"/", "/proc", "/sys", "/dev", "/etc", "/root", "/home", "/boot",
+                      "/run", "/var/run", "/var/lib/docker"}
+_SENSITIVE_PREFIXES = ("/proc/", "/sys/", "/etc/", "/root/", "/boot/", "/var/lib/docker/")
+# Options de journalisation dont la valeur n'est jamais un secret.
+_LOG_OPTIONS = {"max-size", "max-file", "compress", "mode", "max-buffer-size"}
+
 
 class ClixzReader:
     """Vue lecture seule de l'arborescence des services clixz."""
@@ -237,9 +244,64 @@ class ClixzReader:
             return {k: val.get(k) for k in ("context", "dockerfile", "target") if val.get(k)}
         return None
 
+    @staticmethod
+    def _volume(val: Any) -> tuple[str, str] | None:
+        """``(source, "source:target[:mode]")`` pour la forme courte comme la longue."""
+        if isinstance(val, str):
+            return val.split(":", 1)[0], val
+        if isinstance(val, dict) and val.get("target"):
+            source = str(val.get("source") or "")
+            text = f"{source}:{val['target']}" if source else str(val["target"])
+            if val.get("read_only"):
+                text += ":ro"
+            return source, text
+        return None
+
+    @staticmethod
+    def _sensitive(source: str) -> bool:
+        if source.endswith("docker.sock"):
+            return True
+        source = source.rstrip("/") or "/"
+        return source in _SENSITIVE_SOURCES or source.startswith(_SENSITIVE_PREFIXES)
+
+    @staticmethod
+    def _devices(val: Any) -> list[str]:
+        out = []
+        for item in val if isinstance(val, list) else []:
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict) and item.get("source"):
+                out.append(f"{item['source']}:{item.get('target') or item['source']}")
+        return out
+
+    @staticmethod
+    def _sysctl_keys(val: Any) -> list[str]:
+        if isinstance(val, dict):
+            return [str(k) for k in val]
+        if isinstance(val, list):
+            return [str(s).split("=", 1)[0] for s in val]
+        return []
+
+    @staticmethod
+    def _logging(val: Any) -> dict | None:
+        """Pilote et options de rotation ; le nom seul pour les autres options.
+
+        Une option de pilote peut être un secret (``splunk-token``, adresse
+        d'un collecteur avec identifiants) : sa valeur n'est pas renvoyée.
+        """
+        if not isinstance(val, dict):
+            return None
+        options = val.get("options") if isinstance(val.get("options"), dict) else {}
+        return {
+            "driver": val.get("driver"),
+            "options": {str(k): (str(v) if k in _LOG_OPTIONS else "[masqué]")
+                        for k, v in options.items()},
+        }
+
     def _compose_service(self, sdef: dict) -> dict:
         ef = sdef.get("env_file")
         hc = sdef.get("healthcheck") if isinstance(sdef.get("healthcheck"), dict) else None
+        volumes = [v for v in map(self._volume, sdef.get("volumes") or []) if v]
         out = {
             "image": sdef.get("image"),
             "build": self._build_info(sdef.get("build")),
@@ -247,18 +309,36 @@ class ClixzReader:
             "restart": sdef.get("restart"),
             "expose": self._as_list(sdef.get("expose")),
             "ports": self._as_list(sdef.get("ports")),
-            "volumes": self._as_list(sdef.get("volumes")),
+            "volumes": [text for _, text in volumes],
+            # Ce qui donne la main sur l'hôte. Le lint le signale aussi, mais un
+            # résumé d'audit doit le montrer sans qu'on ait à le deviner (#49).
+            "sensitive_mounts": [{"source": src, "mount": text}
+                                 for src, text in volumes if self._sensitive(src)],
             "networks": self._depends_on(sdef.get("networks")),
             "depends_on": self._depends_on(sdef.get("depends_on")),
             "env_file": self._as_list(ef),
-            # NOMS uniquement — valeurs jamais exposées.
+            # NOMS uniquement — valeurs jamais exposées. `command` et
+            # `entrypoint` ne sont pas renvoyés : ils portent parfois un secret.
             "environment_keys": self._env_keys(sdef.get("environment")),
             "user": sdef.get("user"),
+            "group_add": self._as_list(sdef.get("group_add")),
+            "privileged": sdef.get("privileged"),
             "read_only": sdef.get("read_only"),
             "cap_drop": self._as_list(sdef.get("cap_drop")),
+            "cap_add": self._as_list(sdef.get("cap_add")),
             "security_opt": self._as_list(sdef.get("security_opt")),
+            "devices": self._devices(sdef.get("devices")),
+            "network_mode": sdef.get("network_mode"),
+            "pid": sdef.get("pid"),
+            "ipc": sdef.get("ipc"),
+            "userns_mode": sdef.get("userns_mode"),
+            "sysctls": self._sysctl_keys(sdef.get("sysctls")),
             "mem_limit": sdef.get("mem_limit"),
+            "memswap_limit": sdef.get("memswap_limit"),
+            "mem_reservation": sdef.get("mem_reservation"),
             "cpus": sdef.get("cpus"),
+            "pids_limit": sdef.get("pids_limit"),
+            "logging": self._logging(sdef.get("logging")),
             "healthcheck_test": hc.get("test") if hc else None,
         }
         return {k: v for k, v in out.items() if v not in (None, [], {})}
