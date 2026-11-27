@@ -13,6 +13,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Code applicatif (server.py et ses modules)
 COPY app/ ./
+# COPY garde le mode du contexte de build : un fichier en 0660 sur l'hôte (umask 007)
+# devient illisible pour l'utilisateur non root du compose (2026-11-27, Permission
+# denied sur server.py). Lecture pour tous, et traversée des dossiers ; rien en écriture.
+RUN chmod -R a+rX /app
 
 EXPOSE 8000
 
