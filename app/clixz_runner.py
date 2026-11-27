@@ -12,7 +12,11 @@ Depuis clixz 2.3, ce démon a deux façons de répondre :
 - les **plans de service**, leur **application**, la liste des plans,
   ``exposed`` et les **écritures de la todo** sont relayés à ``clixz-apply``,
   un processus root démarré pour cette seule requête. Réponse : un objet JSON
-  direct, avec ``ok``.
+  direct, avec ``ok`` ;
+- depuis clixz 2.6, les **conteneurs** (liste, détail filtré, stats, logs)
+  sont relayés à ``clixz-inspect``, qui lit dockerd en GET seulement, et
+  l'**état de l'hôte** (``host``) est calculé par la passerelle. Même forme de
+  réponse.
 
 La liste blanche est réappliquée ici, côté client : commodité (erreur immédiate
 et lisible), pas barrière de sécurité. Les barrières sont le démon, puis
@@ -43,6 +47,10 @@ ALLOWED = (
     # relayés à clixz-apply
     "plans", "plan-show", "plan-drop", "apply", "exposed",
     "todo-add", "todo-edit", "todo-rm",
+    # relayés à clixz-inspect (clixz ≥ 2.6) : le runtime Docker, en lecture
+    "containers", "container", "container-stats", "container-logs", "docker-info",
+    # calculé par la passerelle elle-même, sans privilège
+    "host",
 )
 
 

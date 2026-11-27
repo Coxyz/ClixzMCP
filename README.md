@@ -39,6 +39,16 @@ Les outils sont groupés par préfixe — MCP n'a pas de notion de dossier.
 | `plan_list` / `plan_read` / `plan_delete` | les plans enregistrés |
 | `plan_apply` | **applique** un plan — annoté `destructiveHint` |
 
+### `container_*` et `host_status` — ce qui tourne (clixz ≥ 2.6)
+
+| Outil | Rôle |
+|-------|------|
+| `container_list` | tous les conteneurs : état, santé, ports, service clixz, logs autorisés ou non |
+| `container_read` | un conteneur tel qu'il tourne (inspect filtré) : redémarrages, OOM, healthchecks, privilèges, montages, limites — **ni** valeurs d'environnement **ni** ligne de commande |
+| `container_stats` | CPU, mémoire (hors cache) / limite, PIDs, réseau, disque — d'un conteneur ou de tous |
+| `container_logs` | dernières lignes, **masquées** et bornées — seulement pour les services de `docker.logs` (config.yaml, à la main) |
+| `host_status` | charge, mémoire, swap, pression (PSI), disques, températures ; version et état de Docker |
+
 ### `categorie_*`, `repo_*`, `boxyz_*`, `document_*`
 
 | Outil | Rôle |
@@ -105,6 +115,13 @@ par clixz : l'opérateur renseigne l'environnement et déploie dans Komodo.
   client, le refus des erreurs de lint non acceptées, le recalcul avant
   application, et ce que le bac à sable de `clixz-apply` permet d'écrire
   (l'arbre des services, son état, le manifest — pas la config ni les règles).
+- Le runtime Docker (clixz 2.6) passe par **`clixz-inspect`** : un compte
+  dynamique dont le seul privilège est le groupe `docker`, sans capability, sans
+  chemin inscriptible ni réseau, qui lit dockerd **en GET seulement** et filtre
+  ce qu'il lit. La socket Docker n'est **jamais** montée dans ce conteneur. Les
+  logs, qui peuvent contenir n'importe quoi, ne sortent que pour les services
+  que l'opérateur liste dans `docker.logs` de `/etc/clixz/config.yaml` — liste
+  qu'aucun plan ne peut modifier.
 
 ## Passerelle clixz (hôte)
 
@@ -113,7 +130,9 @@ Le conteneur parle à **`clixz-mcpd`** par la socket
 Ce démon tourne sans privilège et n'écrit rien : il exécute les lectures par la
 CLI, et relaie plans, applications, `exposed` et écritures de la todo à
 **`clixz-apply`** — un processus root démarré par systemd pour une requête
-(`clixz-apply.socket`), sur une socket que le conteneur ne voit pas.
+(`clixz-apply.socket`), sur une socket que le conteneur ne voit pas. Les
+lectures de conteneurs vont à **`clixz-inspect`** (`clixz-inspect.socket`),
+selon le même principe ; l'état de l'hôte est lu par la passerelle elle-même.
 
 Les deux s'installent depuis le paquet clixz :
 
