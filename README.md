@@ -50,6 +50,20 @@ Les outils sont groupés par préfixe — MCP n'a pas de notion de dossier.
 | `container_logs` | dernières lignes, **masquées** et bornées — seulement pour les services de `docker.logs` (config.yaml, à la main) |
 | `host_status` | charge, mémoire, swap, pression (PSI), disques, températures ; version et état de Docker |
 
+### `unit_*` — les traitements de l'hôte, `/opt/units` (clixz ≥ 2.7)
+
+| Outil | Rôle |
+|-------|------|
+| `unit_list` | les traitements hors Docker : état systemd, planification, pire constat |
+| `unit_read` | un traitement : `unit.yaml`, fichiers (chemin, propriétaire, mode — jamais le contenu) et `README.md` (seul contenu lu, 64 Kio) |
+| `unit_status` | l'état systemd, au moment de l'appel |
+| `unit_logs` | dernières lignes du journal, **masquées** et bornées — seulement si le `unit.yaml` porte `logs: true` (décision de l'opérateur) |
+| `unit_check` | l'audit des droits, des descripteurs et des unités systemd |
+| `unit_fix` | **plan** de correction des droits (propriétaire, mode, ACL) — jamais du contenu, jamais un bit ajouté ; effet immédiat, rien à redéployer |
+
+Le contenu des fichiers ne se modifie jamais d'ici, et démarrer, arrêter ou
+activer une unité reste un geste de l'opérateur (`sudo systemctl`).
+
 ### `categorie_*`, `repo_*`, `boxyz_*`, `document_*`
 
 | Outil | Rôle |
@@ -76,7 +90,7 @@ projet sous l'ancien nom est à rattacher.
 ## Le modèle des changements
 
 1. L'IA demande un plan (`service_create`, `service_update`, `service_fix`,
-   `service_delete`, `boxyz_ignore_update`). clixz le **calcule** — commandes,
+   `service_delete`, `unit_fix`, `boxyz_ignore_update`). clixz le **calcule** — commandes,
    diff, lint — sans rien écrire, et le **refuse** si le compose porte une
    erreur de lint que `ignore.yaml` n'accepte pas (`privileged`, `docker.sock`,
    `/` monté, `network_mode: host`…). L'IA ne peut pas modifier `lint.yaml`, et

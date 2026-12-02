@@ -51,6 +51,9 @@ ALLOWED = (
     "containers", "container", "container-stats", "container-logs", "docker-info",
     # calculé par la passerelle elle-même, sans privilège
     "host",
+    # traitements maison de l'hôte (clixz ≥ 2.7) : lectures par la CLI, sauf unit-logs
+    # (relayé à clixz-inspect). Le correctif de droits passe par `plan` (action unit-fix).
+    "unit-ls", "unit-show", "unit-status", "unit-check", "unit-logs",
 )
 
 
